@@ -3,9 +3,105 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import worker from '../worker/index.js';
-import { normalizeQuote, digest, deliverPending } from '../worker/commercial.js';
+import { normalizeQuote, digest, deliverPending, deliverReceipt } from '../worker/commercial.js';
+import { deliverOrderMail } from '../worker/orders.js';
 import { PDFDocument } from 'pdf-lib';
 import { orderEmail } from '../worker/quote-emails.js';
+
+async function removeQuote(f,q,overrides={}) {
+  return f.api('/quotes/'+q.id,'DELETE',{version:q.version,confirmNumber:q.number,...overrides});
+}
+test('deletion requires an administrator, exact confirmation and a current version',async()=>{
+  const f=fixture(),q=await create(f);
+  assert.equal((await f.api('/quotes/'+q.id,'DELETE',{version:1,confirmNumber:q.number},false)).status,401);
+  f.sqlite.exec("UPDATE users SET role='editor'");
+  assert.equal((await removeQuote(f,q)).status,403);
+  f.sqlite.exec("UPDATE users SET role='admin'");
+  assert.equal((await removeQuote(f,q,{confirmNumber:'wrong'})).status,400);
+  assert.equal((await removeQuote(f,q,{version:'1'})).status,409);
+  assert.equal((await removeQuote(f,q,{version:2})).status,409);
+  assert.equal((await removeQuote(f,q)).status,200);
+  assert.equal((await removeQuote(f,q)).status,404);
+  const stored=f.sqlite.prepare('SELECT * FROM quotes WHERE id=?').get(q.id);
+  assert.ok(stored.deleted_at);assert.equal(stored.deleted_by,1);
+  assert.equal(stored.document_hash,q.documentHash);
+});
+test('deleted approved test quotes disappear from all metrics and links but preserve records',async t=>{
+  const messages=mockMail(t),f=fixture(),input=sample(),q=await create(f,input);
+  await respond(f,q,messages);
+  await f.api('/quotes/'+q.id+'/payments','POST',{amount:20,requestKey:'test-payment'});
+  const current=(await (await f.api('/quotes/'+q.id)).json()).quote;
+  const original=f.sqlite.prepare('SELECT document,document_hash,response,receipt_hash FROM quotes WHERE id=?').get(q.id);
+  const other=await create(f);await respond(f,other,messages);
+  assert.equal((await removeQuote(f,current)).status,200);
+  assert.deepEqual(f.sqlite.prepare('SELECT document,document_hash,response,receipt_hash FROM quotes WHERE id=?').get(q.id),original);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM quote_payments WHERE quote_id=?').get(q.id).n,1);
+  assert.ok(f.sqlite.prepare('SELECT COUNT(*) AS n FROM quote_events WHERE quote_id=?').get(q.id).n>0);
+  const list=await (await f.api('/quotes')).json();assert.deepEqual(list.quotes.map(x=>x.id),[other.id]);
+  const dash=await (await f.api('/dashboard')).json();
+  assert.equal(dash.approved.cents,10700);assert.equal(dash.approved.count,1);
+  assert.equal(dash.received.cents,0);assert.equal(dash.balance.cents,10700);
+  assert.deepEqual(dash.monthly,[]);assert.equal(dash.orders[0].count,1);
+  for(const suffix of ['', '/pdf','/verify','/code','/respond']){
+    assert.equal((await f.api('/quotes/public/'+q.token+suffix,suffix==='/code'||suffix==='/respond'?'POST':'GET',null,false)).status,404);
+  }
+  assert.equal((await f.api('/orders/'+q.token,'GET',null,false)).status,404);
+  assert.equal((await f.api('/quotes/'+q.id+'/payments','POST',{amount:1,requestKey:'after-delete'})).status,404);
+  assert.equal((await f.api('/quotes/'+q.id+'/order','PUT',{status:'production',version:3})).status,404);
+  assert.equal((await f.api('/quotes/'+q.id+'/retry-email','POST')).status,404);
+  assert.equal((await f.api('/quotes','POST',input)).status,409);
+  const count=messages.length;
+  assert.equal((await f.api('/orders/access','POST',{email:'client@example.com',number:q.number},false)).status,202);
+  await deliverPending(f.env);assert.equal(messages.length,count);
+});
+test('deletion suppresses queued receipt and order mail including previously collected ids',async t=>{
+  const messages=mockMail(t,true),f=fixture(),q=await create(f);
+  await respond(f,q,messages);
+  t.mock.restoreAll();t.mock.method(globalThis,'fetch',async()=>new Response('{}',{status:503}));
+  await f.api('/quotes/'+q.id+'/payments','POST',{amount:10,requestKey:'pending-pay'});
+  const mail=f.sqlite.prepare('SELECT id FROM order_mail').get();
+  const current=(await (await f.api('/quotes/'+q.id)).json()).quote;
+  assert.equal((await removeQuote(f,current)).status,200);
+  t.mock.restoreAll();const after=mockMail(t);
+  f.sqlite.exec('UPDATE quote_mail SET next_attempt=0; UPDATE order_mail SET next_attempt=0');
+  await deliverPending(f.env);await deliverReceipt(f.env,q.id);await deliverOrderMail(f.env,mail.id);
+  assert.equal(after.length,0);
+});
+test('an in-flight receipt or order notification blocks deletion until dispatch finishes',async t=>{
+  const messages=mockMail(t),f=fixture(),q=await create(f);await respond(f,q,messages);
+  await f.api('/quotes/'+q.id+'/payments','POST',{amount:10,requestKey:'lease-pay'});
+  const current=(await (await f.api('/quotes/'+q.id)).json()).quote;
+  for(const table of ['quote_mail','order_mail']){
+    f.sqlite.exec('UPDATE '+table+' SET lease_until=9999999999');
+    assert.equal((await removeQuote(f,current)).status,409);
+    assert.equal(f.sqlite.prepare('SELECT deleted_at FROM quotes').get().deleted_at,null);
+    f.sqlite.exec('UPDATE '+table+' SET lease_until=0');
+  }
+  assert.equal((await removeQuote(f,current)).status,200);
+});
+test('payments invalidate an earlier deletion confirmation and racing payments are never silently hidden',async t=>{
+  const messages=mockMail(t),f=fixture(),q=await create(f);await respond(f,q,messages);
+  const current=(await (await f.api('/quotes/'+q.id)).json()).quote;
+  await f.api('/quotes/'+q.id+'/payments','POST',{amount:10,requestKey:'new-payment'});
+  assert.equal((await removeQuote(f,current)).status,409);
+  const latest=(await (await f.api('/quotes/'+q.id)).json()).quote;
+  const results=await Promise.all([
+    removeQuote(f,latest),
+    f.api('/quotes/'+q.id+'/payments','POST',{amount:10,requestKey:'racing-payment'})
+  ]);
+  const deleted=f.sqlite.prepare('SELECT deleted_at FROM quotes').get().deleted_at;
+  const payment=f.sqlite.prepare("SELECT * FROM quote_payments WHERE id='racing-payment'").get();
+  assert.ok(!(deleted&&payment));
+  assert.ok(results.some(r=>r.status===409||r.status===404));
+});
+test('deleting an older revision does not delete its successor or change either document',async()=>{
+  const f=fixture(),q=await create(f),next=await create(f,sample({previousId:q.id}));
+  const previous=(await (await f.api('/quotes/'+q.id)).json()).quote;
+  assert.equal((await removeQuote(f,previous)).status,200);
+  assert.equal((await f.api('/quotes/'+next.id)).status,200);
+  assert.equal(f.sqlite.prepare('SELECT previous_id FROM quotes WHERE id=?').get(next.id).previous_id,q.id);
+  assert.equal((await f.api('/quotes','POST',sample({previousId:q.id}))).status,409);
+});
 
 // Executes the actual queries against SQLite, including atomic D1-style batches.
 function fixture() {
@@ -119,7 +215,7 @@ test('payments are bounded and idempotent; approved revenue is distinct from cas
   assert.equal((await f.api(`/quotes/${q.id}/payments`,'POST',{amount:20,requestKey:'pay-1'})).status,200);
   assert.equal((await f.api(`/quotes/${q.id}/payments`,'POST',{amount:100,requestKey:'pay-2'})).status,409);
   const dash=await (await f.api('/dashboard')).json();assert.equal(dash.approved.cents,10700);assert.equal(dash.received.cents,2000);assert.equal(dash.balance.cents,8700);
-  assert.equal((await f.api(`/quotes/${q.id}/order`,'PUT',{status:'production',version:2})).status,200);
+  assert.equal((await f.api(`/quotes/${q.id}/order`,'PUT',{status:'production',version:3})).status,200);
   assert.equal((await f.api(`/quotes/${q.id}/order`,'PUT',{status:'production',version:2})).status,409);
   assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM quote_events WHERE event='order'").get().n,1);
 });
@@ -217,7 +313,7 @@ test('pickup, cancellation and payment privacy remain consistent for the custome
   for(const privateField of ['PRIVATE BANK REFERENCE','privateCost','userAgent','192.0.2.1','admin@example.com','client@example.com'])assert.ok(!publicResponse.includes(privateField),privateField);
   assert.ok(!messages.at(-1).text.includes('PRIVATE BANK REFERENCE'));
   assert.equal(JSON.parse(publicResponse).order.paidCents,2000);
-  await f.api(`/quotes/${q.id}/order`,'PUT',{status:'cancelled',version:4});
+  assert.equal((await f.api(`/quotes/${q.id}/order`,'PUT',{status:'cancelled',version:5})).status,200);
   const cancelled=(await (await f.api(`/orders/${q.token}`,'GET',null,false)).json()).order;
   assert.equal(cancelled.status,'cancelled');assert.equal(cancelled.paidCents,2000);assert.match(messages.at(-1).text,/reembolsos/);
 });

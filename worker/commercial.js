@@ -43,6 +43,7 @@ export function normalizeQuote(input, timestamp = now()) {
 }
 
 function view(row, admin = false) {
+  if (!row) fail('Orçamento não encontrado ou excluído. Atualize a página.',404);
   const status = row.status === 'awaiting' && row.expires_at <= now() ? 'expired' : row.status;
   const result = {
     id: row.id, number: row.number, document: JSON.parse(row.document), documentHash: row.document_hash,
@@ -55,10 +56,10 @@ function view(row, admin = false) {
 }
 
 export async function deliverReceipt(env, id) {
-  const locked = await env.DB.prepare(`UPDATE quote_mail SET lease_until = ?, attempts = attempts + 1 WHERE quote_id = ? AND status = 'pending' AND lease_until <= ? RETURNING *`).bind(now()+120, id, now()).first();
+  const locked = await env.DB.prepare(`UPDATE quote_mail SET lease_until = ?, attempts = attempts + 1 WHERE quote_id = ? AND status = 'pending' AND lease_until <= ? AND EXISTS (SELECT 1 FROM active_quotes WHERE id=quote_mail.quote_id) RETURNING *`).bind(now()+120, id, now()).first();
   if (!locked) return;
   try {
-    const row = await env.DB.prepare('SELECT * FROM quotes WHERE id = ?').bind(id).first();
+    const row = await env.DB.prepare('SELECT * FROM active_quotes WHERE id = ?').bind(id).first();
     const response = JSON.parse(row.response);
     const pdf = await quotePdf(row);
     let binary = '';
@@ -72,7 +73,7 @@ export async function deliverReceipt(env, id) {
 }
 
 export async function deliverPending(env) {
-  const { results } = await env.DB.prepare("SELECT quote_id FROM quote_mail WHERE status = 'pending' AND next_attempt <= ? AND lease_until <= ? LIMIT 10").bind(now(),now()).all();
+  const { results } = await env.DB.prepare("SELECT quote_id FROM quote_mail WHERE status = 'pending' AND next_attempt <= ? AND lease_until <= ? AND EXISTS (SELECT 1 FROM active_quotes WHERE id=quote_mail.quote_id) LIMIT 10").bind(now(),now()).all();
   for (const row of results) await deliverReceipt(env,row.quote_id);
   await deliverOrderPending(env);
 }
@@ -100,7 +101,7 @@ export async function handleCommercial(request, env, helpers) {
     }
     const orderMatch = path.match(/^\/orders\/([a-f0-9]{64})$/);
     if (orderMatch && request.method === 'GET') {
-      const row = await env.DB.prepare("SELECT * FROM quotes WHERE token=? AND status='accepted'").bind(orderMatch[1]).first();
+      const row = await env.DB.prepare("SELECT * FROM active_quotes WHERE token=? AND status='accepted'").bind(orderMatch[1]).first();
       if (!row) fail('Pedido não encontrado. Solicite um novo link com seu e-mail e número do pedido.',404);
       return reply({order:await orderView(env,row)});
     }
@@ -110,7 +111,7 @@ export async function handleCommercial(request, env, helpers) {
     }
     const publicMatch = path.match(/^\/quotes\/public\/([a-f0-9]{64})(?:\/(code|respond|pdf|verify))?$/);
     if (publicMatch) {
-      const row = await env.DB.prepare('SELECT * FROM quotes WHERE token = ?').bind(publicMatch[1]).first();
+      const row = await env.DB.prepare('SELECT * FROM active_quotes WHERE token = ?').bind(publicMatch[1]).first();
       if (!row) fail('Orçamento não encontrado.',404);
       const action = publicMatch[2];
       if (request.method === 'GET' && action === 'pdf') {
@@ -150,14 +151,14 @@ export async function handleCommercial(request, env, helpers) {
       const receiptHash = await digest(`${row.document_hash}\n${response}`);
       // Conditional update plus atomic batch prevents two tabs from accepting/declining twice.
       const batch = await env.DB.batch([
-        env.DB.prepare("UPDATE quotes SET status = ?, response = ?, receipt_hash = ?, responded_at = ?, version = version + 1 WHERE id = ? AND status = 'awaiting' AND expires_at > ?").bind(input.action,response,receiptHash,now(),row.id,now()),
-        env.DB.prepare("INSERT OR IGNORE INTO quote_mail (quote_id) SELECT id FROM quotes WHERE id = ? AND receipt_hash = ?").bind(row.id,receiptHash),
-        env.DB.prepare("INSERT INTO quote_events (quote_id,event,details) SELECT id,?,? FROM quotes WHERE id = ? AND receipt_hash = ?").bind(input.action,JSON.stringify({name,email:address,message}),row.id,receiptHash),
+        env.DB.prepare("UPDATE quotes SET status = ?, response = ?, receipt_hash = ?, responded_at = ?, version = version + 1 WHERE id = ? AND deleted_at IS NULL AND status = 'awaiting' AND expires_at > ?").bind(input.action,response,receiptHash,now(),row.id,now()),
+        env.DB.prepare("INSERT OR IGNORE INTO quote_mail (quote_id) SELECT id FROM active_quotes WHERE id = ? AND receipt_hash = ?").bind(row.id,receiptHash),
+        env.DB.prepare("INSERT INTO quote_events (quote_id,event,details) SELECT id,?,? FROM active_quotes WHERE id = ? AND receipt_hash = ?").bind(input.action,JSON.stringify({name,email:address,message}),row.id,receiptHash),
       ]);
       if (!batch[0].meta.changes) fail('Outra resposta já foi registrada. Atualize a página.',409);
       await deliverReceipt(env,row.id);
       const mail = await env.DB.prepare('SELECT status FROM quote_mail WHERE quote_id = ?').bind(row.id).first();
-      return reply({ ok:true, emailStatus:mail.status, quote:view(await env.DB.prepare('SELECT * FROM quotes WHERE id = ?').bind(row.id).first()) });
+      return reply({ ok:true, emailStatus:mail.status, quote:view(await env.DB.prepare('SELECT * FROM active_quotes WHERE id = ?').bind(row.id).first()) });
     }
 
     const user = await getSessionUser(env.DB,tokenFromRequest(request));
@@ -191,6 +192,7 @@ export async function handleCommercial(request, env, helpers) {
       const key = text(input.requestKey,80,'Identificador',true);
       const requestHash = await digest(JSON.stringify(input));
       const existing = await env.DB.prepare('SELECT * FROM quotes WHERE request_key = ?').bind(key).first();
+      if (existing?.deleted_at) fail('Este orçamento foi excluído. Inicie um novo orçamento.',409);
       if (existing) { if (existing.request_hash !== requestHash) fail('Identificador já usado para outro orçamento.',409); return reply({quote:view(existing,true)}); }
       const timestamp = now();
       const document = normalizeQuote(input,timestamp);
@@ -202,32 +204,48 @@ export async function handleCommercial(request, env, helpers) {
       const previousId = input.previousId ? text(input.previousId,80,'Revisão',true) : null;
       const calculation = JSON.stringify(input.calculation || {});
       const insert = env.DB.prepare(`INSERT INTO quotes (id,token,request_key,request_hash,number,document,document_hash,calculation,total_cents,previous_id,created_at,expires_at,created_by)
-        SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ? IS NULL OR EXISTS (SELECT 1 FROM quotes WHERE id = ? AND status IN ('awaiting','changes','declined'))`).bind(id,token,key,requestHash,number,source,hash,calculation,document.totalCents,previousId,timestamp,timestamp+Number(input.validityDays)*86400,user.id,previousId,previousId);
+        SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ? IS NULL OR EXISTS (SELECT 1 FROM active_quotes WHERE id = ? AND status IN ('awaiting','changes','declined'))`).bind(id,token,key,requestHash,number,source,hash,calculation,document.totalCents,previousId,timestamp,timestamp+Number(input.validityDays)*86400,user.id,previousId,previousId);
       const statements = [insert];
-      if (previousId) statements.push(env.DB.prepare("UPDATE quotes SET status = 'superseded', version = version + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM quotes WHERE id = ?)").bind(previousId,id));
-      statements.push(env.DB.prepare("INSERT INTO quote_events (quote_id,event,details,user_id) SELECT id,'published',?,? FROM quotes WHERE id = ?").bind(JSON.stringify({previousId}),user.id,id));
+      if (previousId) statements.push(env.DB.prepare("UPDATE quotes SET status = 'superseded', version = version + 1 WHERE id = ? AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM active_quotes WHERE id = ?)").bind(previousId,id));
+      statements.push(env.DB.prepare("INSERT INTO quote_events (quote_id,event,details,user_id) SELECT id,'published',?,? FROM active_quotes WHERE id = ?").bind(JSON.stringify({previousId}),user.id,id));
       let results;
       try { results = await env.DB.batch(statements); }
       catch (e) {
-        const retry = await env.DB.prepare('SELECT * FROM quotes WHERE request_key = ?').bind(key).first();
+        const retry = await env.DB.prepare('SELECT * FROM active_quotes WHERE request_key = ?').bind(key).first();
         if (retry?.request_hash === requestHash) return reply({quote:view(retry,true)});
         throw e;
       }
       if (!results[0].meta.changes) fail('Só é possível revisar orçamentos aguardando, recusados ou com ajustes solicitados.',409);
-      return reply({quote:view(await env.DB.prepare('SELECT * FROM quotes WHERE id = ?').bind(id).first(),true)},201);
+      return reply({quote:view(await env.DB.prepare('SELECT * FROM active_quotes WHERE id = ?').bind(id).first(),true)},201);
     }
     if (path === '/quotes' && request.method === 'GET') {
       const offset = Math.max(0,Number(url.searchParams.get('offset')) || 0);
       const {results} = await env.DB.prepare(`SELECT q.*, m.status AS email_status, m.last_error AS email_error,
         COALESCE((SELECT SUM(amount_cents) FROM quote_payments WHERE quote_id=q.id),0) AS paid_cents
-        FROM quotes q LEFT JOIN quote_mail m ON m.quote_id=q.id ORDER BY q.created_at DESC,q.id LIMIT 100 OFFSET ?`).bind(offset).all();
+        FROM active_quotes q LEFT JOIN quote_mail m ON m.quote_id=q.id ORDER BY q.created_at DESC,q.id LIMIT 100 OFFSET ?`).bind(offset).all();
       return reply({quotes:results.map(row=>({...view(row,true),paidCents:row.paid_cents,emailStatus:row.email_status,emailError:row.email_error})),nextOffset:results.length === 100 ? offset+100 : null});
     }
     const quoteMatch = path.match(/^\/quotes\/([a-f0-9-]+)(?:\/(order|payments|retry-email))?$/);
     if (quoteMatch) {
       const id = quoteMatch[1]; const action = quoteMatch[2];
-      const row = await env.DB.prepare('SELECT * FROM quotes WHERE id = ?').bind(id).first();
+      const row = await env.DB.prepare('SELECT * FROM active_quotes WHERE id = ?').bind(id).first();
       if (!row) fail('Orçamento não encontrado.',404);
+      if (!action && request.method === 'DELETE') {
+        if (user.role !== 'admin') fail('Somente administradores podem excluir orçamentos.',403);
+        const input = await body();
+        if (input.confirmNumber !== row.number) fail('Digite o número do orçamento para confirmar a exclusão.');
+        if (!Number.isInteger(input.version) || input.version !== row.version) fail('Orçamento atualizado. Reabra os detalhes antes de excluir.',409);
+        // The lease check is in the same write as deletion: either a sender
+        // acquires its lease first, or deletion makes it ineligible for dispatch.
+        const timestamp = now();
+        const result = await env.DB.prepare(`UPDATE quotes SET deleted_at=?,deleted_by=?,version=version+1
+          WHERE id=? AND version=? AND deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM quote_mail WHERE quote_id=quotes.id AND lease_until>?)
+          AND NOT EXISTS (SELECT 1 FROM order_mail WHERE quote_id=quotes.id AND lease_until>?)
+          RETURNING id`).bind(timestamp,user.id,id,input.version,timestamp,timestamp).first();
+        if (!result) fail('Orçamento atualizado ou e-mail em envio. Aguarde e reabra os detalhes antes de excluir.',409);
+        return reply({ok:true});
+      }
       if (!action && request.method === 'GET') {
         const {results:events} = await env.DB.prepare('SELECT * FROM quote_events WHERE quote_id = ? ORDER BY id').bind(id).all();
         const {results:payments} = await env.DB.prepare('SELECT * FROM quote_payments WHERE quote_id = ? ORDER BY created_at').bind(id).all();
@@ -257,8 +275,8 @@ export async function handleCommercial(request, env, helpers) {
         if (trackingChanged && !correction && input.status !== 'dispatched') fail('Informe o rastreio ao marcar o pedido como enviado.');
         const storedStatus = input.status === 'completed' ? 'delivered' : input.status;
         const batch = await env.DB.batch([
-          env.DB.prepare("UPDATE quotes SET order_status=?,tracking_code=?,completed_at=?,version=version+1 WHERE id=? AND version=? AND status='accepted'").bind(storedStatus,tracking,input.status==='completed'?(row.completed_at || now()):row.completed_at,id,input.version),
-          env.DB.prepare('INSERT INTO quote_events (quote_id,event,details,user_id) SELECT id,?,?,? FROM quotes WHERE id=? AND version=? AND changes()>0').bind('order',JSON.stringify({status:input.status,version:input.version+1,trackingCode:tracking,trackingChanged:correction}),user.id,id,input.version+1),
+          env.DB.prepare("UPDATE quotes SET order_status=?,tracking_code=?,completed_at=?,version=version+1 WHERE id=? AND deleted_at IS NULL AND version=? AND status='accepted'").bind(storedStatus,tracking,input.status==='completed'?(row.completed_at || now()):row.completed_at,id,input.version),
+          env.DB.prepare('INSERT INTO quote_events (quote_id,event,details,user_id) SELECT id,?,?,? FROM active_quotes WHERE id=? AND version=? AND changes()>0').bind('order',JSON.stringify({status:input.status,version:input.version+1,trackingCode:tracking,trackingChanged:correction}),user.id,id,input.version+1),
         ]);
         if (!batch[0].meta.changes) fail('Pedido atualizado por outra pessoa ou ainda não aprovado. Recarregue.',409);
         await deliverOrderPending(env,id);
@@ -270,7 +288,7 @@ export async function handleCommercial(request, env, helpers) {
         const existing = await env.DB.prepare('SELECT * FROM quote_payments WHERE id=?').bind(paymentId).first();
         if (existing) { if(existing.quote_id !== id || existing.amount_cents !== amount) fail('Identificador já utilizado.',409); return reply({ok:true}); }
         const result = await env.DB.prepare(`INSERT OR IGNORE INTO quote_payments (id,quote_id,amount_cents,note,created_at,user_id)
-          SELECT ?,id,?,?,?,? FROM quotes WHERE id=? AND status='accepted' AND order_status != 'cancelled'
+          SELECT ?,id,?,?,?,? FROM active_quotes WHERE id=? AND status='accepted' AND order_status != 'cancelled'
           AND total_cents - COALESCE((SELECT SUM(amount_cents) FROM quote_payments WHERE quote_id=?),0) >= ?`).bind(paymentId,amount,text(input.note || '',300,'Observação'),now(),user.id,id,id,amount).run();
         if(!result.meta.changes) {
           const retry = await env.DB.prepare('SELECT * FROM quote_payments WHERE id=?').bind(paymentId).first();
@@ -287,12 +305,12 @@ export async function handleCommercial(request, env, helpers) {
       const from = start ? Date.parse(`${start}T00:00:00-03:00`)/1000 : 0;
       const until = end ? Date.parse(`${end}T00:00:00-03:00`)/1000+86400 : now()+1;
       if (!Number.isFinite(from) || !Number.isFinite(until) || from >= until) fail('Período inválido.');
-      const {results:quotes} = await env.DB.prepare(`SELECT CASE WHEN status='awaiting' AND expires_at <= ? THEN 'expired' ELSE status END AS status, COUNT(*) AS count, SUM(total_cents) AS cents FROM quotes WHERE created_at >= ? AND created_at < ? GROUP BY 1`).bind(now(),from,until).all();
-      const approved = await env.DB.prepare("SELECT COUNT(*) AS count,COALESCE(SUM(total_cents),0) AS cents FROM quotes WHERE status='accepted' AND order_status!='cancelled' AND responded_at>=? AND responded_at<?").bind(from,until).first();
-      const received = await env.DB.prepare('SELECT COALESCE(SUM(amount_cents),0) AS cents FROM quote_payments WHERE created_at>=? AND created_at<?').bind(from,until).first();
-      const {results:orders} = await env.DB.prepare("SELECT CASE WHEN completed_at IS NOT NULL THEN 'completed' ELSE order_status END AS status,COUNT(*) AS count FROM quotes WHERE status='accepted' AND responded_at>=? AND responded_at<? GROUP BY 1").bind(from,until).all();
-      const {results:monthly} = await env.DB.prepare("SELECT strftime('%Y-%m',created_at-10800,'unixepoch') AS month,SUM(amount_cents) AS cents FROM quote_payments WHERE created_at>=? AND created_at<? GROUP BY 1 ORDER BY 1").bind(from,until).all();
-      const balance = await env.DB.prepare("SELECT COALESCE(SUM(total_cents - COALESCE((SELECT SUM(amount_cents) FROM quote_payments WHERE quote_id=quotes.id),0)),0) AS cents FROM quotes WHERE status='accepted' AND order_status!='cancelled'").first();
+      const {results:quotes} = await env.DB.prepare(`SELECT CASE WHEN status='awaiting' AND expires_at <= ? THEN 'expired' ELSE status END AS status, COUNT(*) AS count, SUM(total_cents) AS cents FROM active_quotes WHERE created_at >= ? AND created_at < ? GROUP BY 1`).bind(now(),from,until).all();
+      const approved = await env.DB.prepare("SELECT COUNT(*) AS count,COALESCE(SUM(total_cents),0) AS cents FROM active_quotes WHERE status='accepted' AND order_status!='cancelled' AND responded_at>=? AND responded_at<?").bind(from,until).first();
+      const received = await env.DB.prepare('SELECT COALESCE(SUM(amount_cents),0) AS cents FROM quote_payments WHERE EXISTS (SELECT 1 FROM active_quotes WHERE id=quote_payments.quote_id) AND created_at>=? AND created_at<?').bind(from,until).first();
+      const {results:orders} = await env.DB.prepare("SELECT CASE WHEN completed_at IS NOT NULL THEN 'completed' ELSE order_status END AS status,COUNT(*) AS count FROM active_quotes WHERE status='accepted' AND responded_at>=? AND responded_at<? GROUP BY 1").bind(from,until).all();
+      const {results:monthly} = await env.DB.prepare("SELECT strftime('%Y-%m',created_at-10800,'unixepoch') AS month,SUM(amount_cents) AS cents FROM quote_payments WHERE EXISTS (SELECT 1 FROM active_quotes WHERE id=quote_payments.quote_id) AND created_at>=? AND created_at<? GROUP BY 1 ORDER BY 1").bind(from,until).all();
+      const balance = await env.DB.prepare("SELECT COALESCE(SUM(total_cents - COALESCE((SELECT SUM(amount_cents) FROM quote_payments WHERE quote_id=active_quotes.id),0)),0) AS cents FROM active_quotes WHERE status='accepted' AND order_status!='cancelled'").first();
       return reply({quotes,approved,received,orders,monthly,balance});
     }
     fail('Rota não encontrada.',404);

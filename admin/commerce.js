@@ -115,6 +115,7 @@ async function openQuote(id) {
         '<div class="commerce-toolbar"><button class="btn btn-primary" data-download-quote>Baixar PDF</button><a class="btn btn-outline" href="'+esc(q.link)+'" target="_blank" rel="noopener noreferrer">Página do cliente</a>',
         q.status==='accepted'?'<a class="btn btn-outline" href="'+esc(q.orderLink)+'" target="_blank" rel="noopener noreferrer">Acompanhar pedido</a>':'',
         ['awaiting','changes','declined','expired'].includes(q.status)?'<button class="btn btn-outline" data-revise-quote>Criar revisão</button>':'',
+        loggedUser?.role==='admin'?'<button class="btn btn-danger" data-delete-quote>Excluir orçamento</button>':'',
         '</div>',
         q.response?'<h3>Resposta do cliente</h3><p>'+esc(q.response.name)+' ('+esc(q.response.email)+')</p><p>'+esc(q.response.message)+'</p><p class="hash-text">Hash: '+esc(q.receiptHash)+'</p><button class="btn btn-outline" data-retry-mail>Reenviar e-mails pendentes</button>':'',
         q.status==='accepted'?[
@@ -169,8 +170,24 @@ async function openQuote(id) {
     });
 }
 el('closeQuoteDetail').onclick=()=>el('quoteDetail').close();
+el('quoteDetailBody').addEventListener('click',async event=>{
+    const button=event.target.closest('[data-delete-quote]');
+    if(!button)return;
+    const q=currentQuote;
+    const confirmation=prompt(`Excluir ${q.number}, de ${q.document.client}, no valor de ${cash(q.document.totalCents)}?\n\nO orçamento e seus recebimentos sairão da lista e das métricas. Os links do cliente serão desativados e os e-mails pendentes deixarão de ser enviados. Isso não estorna pagamentos nem recolhe PDFs/e-mails já recebidos.\n\nO histórico será preservado internamente; não há restauração pelo painel. Para cancelar um pedido real, prefira a etapa Cancelado.\n\nDigite o número completo do orçamento para confirmar:`);
+    if(confirmation===null)return;
+    if(confirmation.trim()!==q.number){el('quoteDetailMessage').textContent='Número não confere. Nenhum orçamento foi excluído.';return;}
+    button.disabled=true;
+    try{
+        await commerceApi('/quotes/'+q.id,{method:'DELETE',body:JSON.stringify({version:q.version,confirmNumber:confirmation.trim()})});
+        el('quoteDetail').close();currentQuote=null;
+        await loadQuotes();await loadDashboard();
+        el('quotesMessage').textContent=`${q.number} excluído da operação. Histórico preservado internamente.`;
+    }catch(e){el('quoteDetailMessage').textContent=e.message;}
+    finally{button.disabled=false;}
+});
 el('savedQuotes').addEventListener('click',async event=>{const button=event.target.closest('[data-open-quote]');if(!button)return;button.disabled=true;try{await openQuote(button.dataset.openQuote);}catch(e){el('quotesMessage').textContent=e.message;}finally{button.disabled=false;}});
-el('quoteDetailBody').addEventListener('click',async event=>{const button=event.target.closest('button');if(!button)return;try{if(button.hasAttribute('data-download-quote'))await downloadQuote(currentQuote.token,currentQuote.number);if(button.hasAttribute('data-retry-mail')){button.disabled=true;const r=await commerceApi(`/quotes/${currentQuote.id}/retry-email`,{method:'POST'});await openQuote(currentQuote.id);el('quoteDetailMessage').textContent=r.mail?.status==='sent'&&!r.pendingUpdates?'E-mails enviados.':'Há envios pendentes. Nova tentativa automática; confira o serviço de e-mail se persistir.';}if(button.hasAttribute('data-revise-quote'))startRevision(currentQuote);}catch(e){el('quoteDetailMessage').textContent=e.message;}finally{button.disabled=false;}});
+el('quoteDetailBody').addEventListener('click',async event=>{const button=event.target.closest('button');if(!button||button.hasAttribute('data-delete-quote'))return;try{if(button.hasAttribute('data-download-quote'))await downloadQuote(currentQuote.token,currentQuote.number);if(button.hasAttribute('data-retry-mail')){button.disabled=true;const r=await commerceApi(`/quotes/${currentQuote.id}/retry-email`,{method:'POST'});await openQuote(currentQuote.id);el('quoteDetailMessage').textContent=r.mail?.status==='sent'&&!r.pendingUpdates?'E-mails enviados.':'Há envios pendentes. Nova tentativa automática; confira o serviço de e-mail se persistir.';}if(button.hasAttribute('data-revise-quote'))startRevision(currentQuote);}catch(e){el('quoteDetailMessage').textContent=e.message;}finally{button.disabled=false;}});
 function startRevision(q) {
     el('quoteDetail').close();revisionId=q.id;publication=null;
     for(const [id,value] of Object.entries(q.calculation)){const input=el(id);if(input&&/^c[A-Z]/.test(id))input.value=String(value);}

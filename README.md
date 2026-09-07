@@ -62,6 +62,29 @@ do Resend. Há também uma ação para repetir um envio pendente no painel.
 Uma revisão preserva o documento e a resposta anteriores, cria novo link e encerra
 o link antigo para novas respostas. Orçamentos já aprovados não podem ser reescritos.
 O PDF comporta múltiplas páginas e não corta itens ou observações para caber em uma folha.
+Os downloads e anexos do Resend usam o mesmo layout escuro Forgecon, com cores
+embutidas no arquivo, botão azul clicável e URL alternativa em azul. Baixar de
+novo um orçamento existente aplica o novo visual sem alterar seus hashes.
+
+## Exclusão de orçamentos
+
+Em Orçamentos, abra “Ver orçamento e pedido” e use “Excluir orçamento”. Apenas
+administradores têm essa permissão. A confirmação exige digitar o número completo.
+O orçamento, pedidos e recebimentos associados deixam a listagem e os indicadores;
+os links públicos deixam de funcionar e as filas deixam de enviar mensagens dele.
+Isso não estorna valores nem recolhe PDFs ou mensagens já recebidos pelo cliente.
+Para cancelar um pedido real, prefira a etapa de produção “Cancelado”.
+
+A migração `0003_quote_deletion.sql` adiciona `deleted_at`, `deleted_by` e a visão
+`active_quotes`. Documentos, hashes, aceites, pagamentos e vínculos entre revisões
+permanecem armazenados para auditoria. Não há restauração pela interface. A exclusão
+usa a versão conferida pelo operador e é bloqueada se houver um envio em andamento.
+Novos pagamentos também incrementam a versão, evitando exclusão com confirmação
+anterior ao recebimento. Reenvios e acesso público consultam somente registros ativos.
+
+Rollback após a primeira exclusão: não publique uma API antiga que ignore
+`deleted_at`, pois ela voltaria a expor os registros e a enviar e-mails pendentes.
+Preserve a migração e os filtros de exclusão ao reverter outras funcionalidades.
 
 ## Indicadores e pedidos
 
