@@ -11,10 +11,11 @@ Pelo código da `main`:
 - Orçamentos com PDF, link privado, código por e-mail, aprovação, recusa ou ajuste, revisão e exclusão.
 - Pedidos com etapas, pagamentos parciais, rastreio dos Correios, avisos por e-mail, indicadores e página `/acompanhar/`.
 
-Produção conferida em 2026-12-31: as migrações `0001` a `0003` estão aplicadas, e a versão da API no ar é de 2026-09-07, segundos depois do commit `f849b8a`. Os principais arquivos do site publicado são idênticos aos da `main`.
+Produção conferida em 2026-12-31: as migrações `0001` a `0004` estão aplicadas, e a versão da API no ar é de 2026-09-07, segundos depois do commit `f849b8a`. Os principais arquivos do site publicado são idênticos aos da `main`.
 
 ## Últimas atualizações
 
+- **2026-12-31:** migração `0004` cria `audit_logs` em bancos novos; em produção, a tabela já existia e os registros foram mantidos.
 - **2026-12-31:** guia para IAs, notas em `docs/memory/`, instalação automática de dependências no Claude Code e testes de navegador sem caminho fixo do macOS. Sem mudança no comportamento do site ou da API.
 - **2026-09-07:** identidade do PDF restaurada e exclusão segura de orçamentos.
 - **2026-09-06:** orçamentos com aceite, painel de indicadores, acompanhamento de pedidos e e-mails com a marca.
@@ -22,7 +23,7 @@ Produção conferida em 2026-12-31: as migrações `0001` a `0003` estão aplica
 
 ## Validação
 
-Em 2026-12-31, na nuvem (Linux) e no Mac, ambos com Node 22: 30 testes de servidor e 14 de navegador passaram, e o pacote do Worker foi validado sem publicar. A instalação automática também foi testada nos dois. O Windows ainda não foi testado com a nova configuração.
+Em 2026-12-31, na nuvem (Linux) e no Mac, ambos com Node 22: todos os testes de servidor e de navegador passaram, e o pacote do Worker foi validado sem publicar. A instalação automática também foi testada nos dois. O Windows ainda não foi testado com a nova configuração.
 
 ## Acessos
 
