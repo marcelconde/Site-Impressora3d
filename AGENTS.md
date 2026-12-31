@@ -15,7 +15,7 @@ Site e painel da Forgecon, impressão 3D: `https://forgecon.com.br`. Responda a 
 **Ao terminar** uma tarefa que altere código, documentação ou publicação:
 
 1. Atualize `docs/memory/` no mesmo commit.
-2. Faça commit e push. Nunca encerre com trabalho sem push: Marcel alterna entre Mac e PC Windows, e o GitHub (`main`) é a única fonte de verdade.
+2. Faça commit e push, na `main` ou numa branch conforme a seção Publicação. Nunca encerre com trabalho sem push: Marcel alterna entre Mac e PC Windows, e o GitHub é a única fonte de verdade.
 3. Cite brevemente as pendências relevantes.
 
 ## Notas em `docs/memory/`
@@ -62,8 +62,9 @@ Os testes de navegador precisam do Google Chrome instalado e simulam a API. Test
 - Site: a `main` é publicada pelo GitHub Pages. Entrar na `main` é publicar.
 - API: `npx wrangler deploy`. Se houver migração, aplique-a antes: `npx wrangler d1 migrations apply forgecon-db --remote`.
 - Mudança nos dois lados: migração, depois API, depois site. Confira `https://api.forgecon.com.br/health` e a página alterada.
-- Sessões na nuvem trabalham em branch e pull request. Só entram na `main` com a autorização de Marcel, dada na conversa ou registrada em `docs/memory/decisions.md`.
-- Peça confirmação antes de apagar dados reais, enviar mensagens a clientes ou trocar secrets.
+- **Autorização permanente de Marcel (2026-12-31):** mudança que ele pediu pode ser publicada, no site e na API, sem nova confirmação, desde que `npm test`, `npx playwright test` e `npm run check:worker` passem por completo na versão final. Depois, confira a produção e conte a ele o que foi publicado.
+- Se algum teste falhar ou não puder rodar, ou se a mudança não foi pedida por ele, envie só a uma branch com pull request e avise.
+- A autorização acima não vale para dados e contas: peça confirmação antes de apagar dados reais, enviar mensagens a clientes ou trocar secrets.
 
 ## Acessos
 
