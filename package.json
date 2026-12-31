@@ -8,5 +8,6 @@
     "check:worker": "wrangler deploy --dry-run --outdir /tmp/forgecon-worker-build"
   },
   "dependencies": { "pdf-lib": "^1.17.1" },
-  "devDependencies": { "wrangler": "^4.0.0", "@playwright/test": "^1.55.0" }
+  "devDependencies": { "wrangler": "^4.0.0", "@playwright/test": "^1.55.0" },
+  "overrides": { "miniflare": { "ws": "^8.23.4" } }
 }

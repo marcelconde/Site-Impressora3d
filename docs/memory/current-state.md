@@ -15,6 +15,7 @@ Produção conferida em 2026-12-31: as migrações `0001` a `0004` estão aplica
 
 ## Últimas atualizações
 
+- **2026-12-31:** Wrangler 4.177.0 e Playwright 1.66.1; `npm audit` sem alertas. O pacote da API ficou idêntico, então não foi preciso republicá-la.
 - **2026-12-31:** migração `0004` cria `audit_logs` em bancos novos; em produção, a tabela já existia e os registros foram mantidos.
 - **2026-12-31:** guia para IAs, notas em `docs/memory/`, instalação automática de dependências no Claude Code e testes de navegador sem caminho fixo do macOS. Sem mudança no comportamento do site ou da API.
 - **2026-09-07:** identidade do PDF restaurada e exclusão segura de orçamentos.
