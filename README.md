@@ -7,6 +7,8 @@ Assistentes de IA: sigam [`AGENTS.md`](AGENTS.md) e as notas em [`docs/memory/`]
 
 ## Desenvolvimento e validação
 
+Requer Node.js 22.19 ou mais novo; o Wrangler não roda em versões anteriores.
+
 ```sh
 npm ci
 npm test

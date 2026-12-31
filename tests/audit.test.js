@@ -66,9 +66,7 @@ test('the audit migration preserves the table created by hand in production',()=
   const before={objects:objects(sqlite),rows:rows()};
   sqlite.exec(read('migrations/0004_audit_logs.sql'));
   assert.deepEqual({objects:objects(sqlite),rows:rows()},before);
-  // Um banco novo recebe as mesmas colunas e índices.
-  const columns=db=>db.prepare('PRAGMA table_info(audit_logs)').all();
-  const fresh=database();
-  assert.deepEqual(columns(fresh),columns(sqlite));
-  assert.deepEqual(objects(fresh).map(o=>o.name),before.objects.map(o=>o.name));
+  // Um banco novo recebe a mesma definição de tabela e índices, salvo espaços.
+  const definitions=list=>list.map(o=>[o.type,o.name,o.sql.replace(/\s+/g,'')]);
+  assert.deepEqual(definitions(objects(database())),definitions(before.objects));
 });
