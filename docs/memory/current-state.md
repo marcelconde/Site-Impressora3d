@@ -27,4 +27,4 @@ Em 2026-12-31, na nuvem com Node 22: 30 testes de servidor e 14 de navegador pas
 ## Acessos
 
 - **GitHub:** a nuvem lê o repositório e envia branches.
-- **Cloudflare na nuvem:** ainda sem token e com a rede bloqueada para `api.cloudflare.com`, `api.forgecon.com.br` e `forgecon.com.br`.
+- **Cloudflare na nuvem:** o ambiente `site-impressora3d`, criado em 2026-12-31, libera `api.cloudflare.com`, `api.forgecon.com.br` e `forgecon.com.br` e instala as dependências. Falta o token.
