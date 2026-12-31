@@ -11,7 +11,7 @@ Pelo código da `main`:
 - Orçamentos com PDF, link privado, código por e-mail, aprovação, recusa ou ajuste, revisão e exclusão.
 - Pedidos com etapas, pagamentos parciais, rastreio dos Correios, avisos por e-mail, indicadores e página `/acompanhar/`.
 
-O que está publicado no Cloudflare ainda não foi conferido; veja `pending.md`.
+Produção conferida em 2026-12-31: as migrações `0001` a `0003` estão aplicadas, e a versão da API no ar é de 2026-09-07, segundos depois do commit `f849b8a`. Os principais arquivos do site publicado são idênticos aos da `main`.
 
 ## Últimas atualizações
 
@@ -22,9 +22,10 @@ O que está publicado no Cloudflare ainda não foi conferido; veja `pending.md`.
 
 ## Validação
 
-Em 2026-12-31, na nuvem com Node 22: 30 testes de servidor e 14 de navegador passaram, e o pacote do Worker foi validado sem publicar. Mac e Windows ainda não foram testados com a nova configuração.
+Em 2026-12-31, na nuvem (Linux) e no Mac, ambos com Node 22: 30 testes de servidor e 14 de navegador passaram, e o pacote do Worker foi validado sem publicar. A instalação automática também foi testada nos dois. O Windows ainda não foi testado com a nova configuração.
 
 ## Acessos
 
-- **GitHub:** a nuvem lê o repositório e envia branches.
+- **Mac:** GitHub com permissão de escrita e Wrangler conectado ao Cloudflare desde 2026-12-31. É onde Marcel prefere trabalhar.
+- **GitHub na nuvem:** lê o repositório e envia branches.
 - **Cloudflare na nuvem:** o ambiente `site-impressora3d`, criado em 2026-12-31, libera `api.cloudflare.com`, `api.forgecon.com.br` e `forgecon.com.br` e instala as dependências. Falta o token.
