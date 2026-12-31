@@ -3,6 +3,8 @@
 Site estático no GitHub Pages e API em Cloudflare Workers com D1. O catálogo,
 autenticação e as configurações existentes são preservados.
 
+Assistentes de IA: sigam [`AGENTS.md`](AGENTS.md) e as notas em [`docs/memory/`](docs/memory/).
+
 ## Desenvolvimento e validação
 
 ```sh
@@ -13,7 +15,7 @@ npx playwright test
 npm run check:worker
 ```
 
-Os testes de navegador usam Chrome no macOS e simulam a API. Os testes do servidor
+Os testes de navegador usam o Google Chrome instalado e simulam a API. Os testes do servidor
 executam as consultas SQL em SQLite, sem acessar dados ou enviar e-mails reais.
 Para executar a API localmente: aplique `worker/schema.sql` com Wrangler D1,
 aplique as migrações locais e execute `npm run dev:api`.
@@ -25,7 +27,8 @@ aplique as migrações locais e execute `npm run dev:api`.
 2. Publique a API: `npx wrangler deploy`.
 3. Publique o site pelo branch `main`, configurado no GitHub Pages.
 
-Os segredos `RESEND_API_KEY` e `MELHOR_ENVIO_TOKEN` permanecem no Worker.
+Os segredos `RESEND_API_KEY`, `MELHOR_ENVIO_TOKEN`, `CLOUDINARY_CLOUD_NAME`,
+`CLOUDINARY_API_KEY` e `CLOUDINARY_API_SECRET` permanecem no Worker.
 `ORIGIN_CEP` continua em `wrangler.toml`. O cálculo consulta exclusivamente os
 serviços 1 e 2 do Melhor Envio: PAC e SEDEX dos Correios. O resultado também é
 filtrado no servidor e no navegador.

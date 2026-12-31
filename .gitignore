@@ -5,3 +5,6 @@ node_modules/
 playwright-report/
 test-results/
 .dev.vars
+.claude/settings.local.json
+.claude/worktrees/
+.env
